@@ -1,0 +1,52 @@
+{
+	"_comment": [
+		"Click id cases shared by tests/js/click-ids.test.js and tests/php/ClickIdTest.php. All values are synthetic.",
+		"A click id is kept unchanged when it is a string of 1 to limit characters of printable ASCII (0x21 to 0x7E) without % < > \\ \" '. Otherwise it is left out whole.",
+		"url_cases: raw is the value as it appears in the query string, decoded is what URL decoding gives (JS URLSearchParams, PHP urldecode).",
+		"value_cases: value is used as is. fill [c, n] stands for c repeated n times, [c, n, s] appends s."
+	],
+	"limits": {
+		"default": 200,
+		"oppref": 500
+	},
+	"url_cases": [
+		{ "name": "plain value", "key": "oppref", "raw": "test-ref_1", "decoded": "test-ref_1", "valid": true },
+		{ "name": "encoded padding decodes to ==", "key": "oppref", "raw": "test-ref%3D%3D", "decoded": "test-ref==", "valid": true },
+		{ "name": "literal padding", "key": "oppref", "raw": "test-ref==", "decoded": "test-ref==", "valid": true },
+		{ "name": "encoded plus decodes to +", "key": "oppref", "raw": "test%2Bref", "decoded": "test+ref", "valid": true },
+		{ "name": "raw plus decodes to a space", "key": "oppref", "raw": "test+ref", "decoded": "test ref", "valid": false },
+		{ "name": "double encoded plus decodes to a percent escape", "key": "oppref", "raw": "AB%252BCD", "decoded": "AB%2BCD", "valid": false },
+		{ "name": "encoded control character", "key": "gclid", "raw": "test%01ref", "decoded": "test\u0001ref", "valid": false },
+		{ "name": "encoded tab", "key": "fbclid", "raw": "test%09ref", "decoded": "test\tref", "valid": false },
+		{ "name": "spaces around the value are not trimmed", "key": "msclkid", "raw": "%20test-ref%20", "decoded": " test-ref ", "valid": false },
+		{ "name": "markup", "key": "gbraid", "raw": "%3Cb%3Etest%3C%2Fb%3E", "decoded": "<b>test</b>", "valid": false },
+		{ "name": "non-ASCII letter", "key": "wbraid", "raw": "test-%C3%A9", "decoded": "test-é", "valid": false },
+		{ "name": "double quote", "key": "oppref", "raw": "test%22ref", "decoded": "test\"ref", "valid": false },
+		{ "name": "single quote", "key": "gclid", "raw": "test%27ref", "decoded": "test'ref", "valid": false },
+		{ "name": "backslash", "key": "oppref", "raw": "test%5Cref", "decoded": "test\\ref", "valid": false },
+		{ "name": "empty value", "key": "oppref", "raw": "", "decoded": "", "valid": false }
+	],
+	"value_cases": [
+		{ "name": "oppref of 499 characters", "key": "oppref", "fill": [ "A", 499 ], "valid": true },
+		{ "name": "oppref of 500 characters", "key": "oppref", "fill": [ "A", 500 ], "valid": true },
+		{ "name": "oppref of 501 characters", "key": "oppref", "fill": [ "A", 501 ], "valid": false },
+		{ "name": "first of two 501-character oppref values with the same prefix", "key": "oppref", "fill": [ "P", 500, "1" ], "valid": false },
+		{ "name": "second of two 501-character oppref values with the same prefix", "key": "oppref", "fill": [ "P", 500, "2" ], "valid": false },
+		{ "name": "gclid of 200 characters", "key": "gclid", "fill": [ "G", 200 ], "valid": true },
+		{ "name": "gclid of 201 characters", "key": "gclid", "fill": [ "G", 201 ], "valid": false },
+		{ "name": "fbclid of 201 characters", "key": "fbclid", "fill": [ "F", 201 ], "valid": false },
+		{ "name": "every allowed punctuation character", "key": "gclid", "value": "Test.ref-1_2~3!#$&()*+,/:;=?@[]^`{|}", "valid": true },
+		{ "name": "percent escape after decoding", "key": "oppref", "value": "AB%2BCD", "valid": false },
+		{ "name": "lone percent sign", "key": "msclkid", "value": "50%off", "valid": false },
+		{ "name": "NUL character", "key": "oppref", "value": "test\u0000ref", "valid": false },
+		{ "name": "DEL character", "key": "gbraid", "value": "test\u007fref", "valid": false },
+		{ "name": "trailing newline", "key": "wbraid", "value": "test-ref\n", "valid": false },
+		{ "name": "inner space", "key": "oppref", "value": "test ref", "valid": false },
+		{ "name": "greater-than sign", "key": "fbclid", "value": "test>ref", "valid": false },
+		{ "name": "integer", "key": "gclid", "value": 12345, "valid": false },
+		{ "name": "boolean", "key": "fbclid", "value": true, "valid": false },
+		{ "name": "array", "key": "oppref", "value": [ "test-ref" ], "valid": false },
+		{ "name": "object", "key": "oppref", "value": { "v": "test-ref" }, "valid": false },
+		{ "name": "null", "key": "msclkid", "value": null, "valid": false }
+	]
+}

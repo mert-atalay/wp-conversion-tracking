@@ -44,11 +44,11 @@ test( 'parseTouch drops unknown parameters and the query strings of landing page
 	assert.ok( ! JSON.stringify( touch ).includes( 'token' ) );
 } );
 
-test( 'parseTouch trims, decodes and caps values at 200 characters', () => {
+test( 'parseTouch trims and decodes free text and drops an over-limit click id whole', () => {
 	const touch = LCT.parseTouch( 'https://example.com/?utm_source=%20my+source%20&gclid=' + 'x'.repeat( 500 ), '', NOW );
 
 	assert.equal( touch.utm_source, 'my source' );
-	assert.equal( touch.gclid.length, 200 );
+	assert.equal( touch.gclid, undefined );
 } );
 
 test( 'parseTouch returns an empty object for an invalid URL and ignores a bad referrer', () => {
@@ -129,4 +129,103 @@ test( 'isValidEventId rejects short, long and unsafe values', () => {
 	assert.equal( LCT.isValidEventId( 'a'.repeat( 65 ) ), false );
 	assert.equal( LCT.isValidEventId( '<script>alert(1)</script>' ), false );
 	assert.equal( LCT.isValidEventId( 12345678 ), false );
+} );
+
+/* ChatGPT Ads click reference (oppref) */
+
+// A synthetic 240-character value. It is not shaped after any real oppref.
+const OPPREF = 'test-oppref-' + '0123456789'.repeat( 22 ) + 'abcde_==';
+
+test( 'oppref is in the parameter list next to the other click ids', () => {
+	assert.ok( LCT.PARAMS.includes( 'oppref' ) );
+	assert.ok( LCT.TOUCH_KEYS.includes( 'oppref' ) );
+	assert.equal( OPPREF.length, 240 );
+} );
+
+test( 'parseTouch keeps oppref together with UTM parameters', () => {
+	const touch = LCT.parseTouch( 'https://example.com/book?utm_source=chatgpt&oppref=demo_A', '', NOW );
+
+	assert.deepEqual( touch, {
+		utm_source: 'chatgpt',
+		oppref: 'demo_A',
+		landing_page: '/book',
+		ts: 1790000000,
+	} );
+	assert.equal( LCT.hasCampaignData( touch ), true );
+} );
+
+test( 'parseTouch counts a URL with only oppref as a campaign touch', () => {
+	const touch = LCT.parseTouch( 'https://example.com/book?oppref=demo_B', '', NOW );
+
+	assert.deepEqual( touch, { oppref: 'demo_B', landing_page: '/book', ts: 1790000000 } );
+	assert.equal( LCT.hasCampaignData( touch ), true );
+	assert.equal( LCT.hasCampaignData( { oppref: 'x' } ), true );
+} );
+
+test( 'parseTouch still drops unknown parameters next to oppref', () => {
+	const touch = LCT.parseTouch( 'https://example.com/book?utm_source=chatgpt&unknown=demo_D&oppref=demo_E', '', NOW );
+
+	assert.deepEqual( Object.keys( touch ).sort(), [ 'landing_page', 'oppref', 'ts', 'utm_source' ] );
+	assert.ok( ! JSON.stringify( touch ).includes( 'demo_D' ) );
+	assert.equal( LCT.hasCampaignData( LCT.parseTouch( 'https://example.com/book?unknown=demo_D', '', NOW ) ), false );
+} );
+
+test( 'parseTouch keeps a long oppref whole, padding included', () => {
+	const plain = LCT.parseTouch( 'https://example.com/book?oppref=' + OPPREF, '', NOW );
+	const encoded = LCT.parseTouch( 'https://example.com/book?oppref=' + encodeURIComponent( OPPREF ), '', NOW );
+
+	assert.equal( plain.oppref, OPPREF );
+	assert.equal( encoded.oppref, OPPREF );
+} );
+
+test( 'parseTouch keeps oppref up to 500 characters and drops longer click ids whole', () => {
+	const kept = LCT.parseTouch( 'https://example.com/?oppref=' + 'o'.repeat( 500 ) + '&fbclid=' + 'f'.repeat( 200 ), '', NOW );
+	const dropped = LCT.parseTouch(
+		'https://example.com/?utm_campaign=' + 'c'.repeat( 800 ) + '&oppref=' + 'o'.repeat( 501 ) + '&fbclid=' + 'f'.repeat( 201 ),
+		'',
+		NOW
+	);
+
+	assert.equal( kept.oppref.length, 500 );
+	assert.equal( kept.fbclid.length, 200 );
+	assert.equal( dropped.oppref, undefined );
+	assert.equal( dropped.fbclid, undefined );
+	assert.equal( dropped.utm_campaign.length, 200 );
+	assert.equal( LCT.hasCampaignData( dropped ), true, 'the UTM value still counts' );
+} );
+
+test( 'mergeTouches: an oppref-only visit replaces last touch and keeps first touch', () => {
+	const first = { utm_source: 'google', gclid: 'g1', landing_page: '/', ts: 1 };
+	const current = { oppref: OPPREF, landing_page: '/book', ts: 2 };
+	const merged = LCT.mergeTouches( { first, last: first }, current, 'example.com' );
+
+	assert.deepEqual( merged.first, first );
+	assert.deepEqual( merged.last, current );
+} );
+
+test( 'mergeTouches: oppref stays in first and last touch after a direct visit', () => {
+	const first = { oppref: OPPREF, landing_page: '/book', ts: 1 };
+	const merged = LCT.mergeTouches( { first, last: first }, { landing_page: '/contact', ts: 2 }, 'example.com' );
+
+	assert.equal( merged.first.oppref, OPPREF );
+	assert.equal( merged.last.oppref, OPPREF );
+} );
+
+test( 'flattenAttribution gives first_oppref and last_oppref', () => {
+	const flat = LCT.flattenAttribution( { first: { oppref: 'demo_A' }, last: { oppref: OPPREF } } );
+
+	assert.equal( flat.first_oppref, 'demo_A' );
+	assert.equal( flat.last_oppref, OPPREF );
+	assert.equal( LCT.flattenAttribution( null ).last_oppref, '' );
+} );
+
+test( 'buildLeadEvent carries a long oppref in the attribution, uncut', () => {
+	const evt = LCT.buildLeadEvent( 'generate_lead', 'event-id-0001', 1, 'cf7', {
+		first: { oppref: OPPREF },
+		last: { oppref: 'demo_B', utm_source: 'chatgpt' },
+	} );
+
+	assert.equal( evt.attribution.first.oppref, OPPREF );
+	assert.equal( evt.attribution.last.oppref, 'demo_B' );
+	assert.deepEqual( Object.keys( evt ).sort(), [ 'attribution', 'event', 'event_id', 'form_id', 'form_type' ] );
 } );

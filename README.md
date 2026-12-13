@@ -20,7 +20,7 @@ Two things go wrong on most lead-gen sites.
 
 ## What the plugin does
 
-1. **Captures attribution.** A script reads `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `gclid`, `gbraid`, `wbraid`, `fbclid` and `msclkid`, plus the landing page path and the referrer. It stores a first touch and a last touch in a first-party cookie (`lct_attr`) with a copy in `localStorage`.
+1. **Captures attribution.** A script reads `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `gclid`, `gbraid`, `wbraid`, `fbclid`, `msclkid` and `oppref` (ChatGPT Ads), plus the landing page path and the referrer. It stores a first touch and a last touch in a first-party cookie (`lct_attr`) with a copy in `localStorage`.
 2. **Fills form fields.** It writes the stored values and a generated `event_id` into hidden fields of the forms on the page.
 3. **Pushes a conversion event.** After a successful submission it pushes `generate_lead` to `window.dataLayer` with the `event_id`, the form id and the attribution. It never reads form values.
 4. **Uses the same id on the server.** The server reads the `event_id` from the submission, keeps it in a small log, passes it to a WordPress action, and can forward it to an HTTPS endpoint. Both sides now carry the same id, so the receiver can de-duplicate.
@@ -29,9 +29,36 @@ Two things go wrong on most lead-gen sites.
 ### First touch and last touch
 
 - First touch is written once and kept until the record expires.
-- Last touch is replaced only when a page view has a campaign parameter, a click id, or a referrer from another host. A direct visit or an internal page view does not erase the last known source.
+- Last touch is replaced only when a page view has a campaign parameter, a valid click id, or a referrer from another host. A direct visit or an internal page view does not erase the last known source.
 - The lifetime is set in days (default 90). It runs from the first touch and is not extended by later visits.
-- Only the ten known parameters are kept. The query string of the landing page and of the referrer is dropped. Values are cut at 200 characters.
+- Only the eleven known parameters are kept. The query string of the landing page and of the referrer is dropped.
+- UTM values, the landing page and the referrer are cleaned and cut at 200 characters. Click ids are never cut. See [Click ids](#click-ids).
+
+### Click ids
+
+`gclid`, `gbraid`, `wbraid`, `fbclid`, `msclkid` and `oppref` are opaque identifiers. The plugin keeps each one exactly as received or leaves it out. It never trims, cuts or converts one.
+
+After normal URL decoding, a click id is kept only when it is:
+
+- a string of 1 to 200 characters (`oppref`: 1 to 500),
+- made of printable ASCII characters (0x21 to 0x7E),
+- free of `%`, `<`, `>`, `\`, `"` and `'`.
+
+Anything else is dropped whole. The other fields of the same visit are kept. A visit whose only campaign value was an invalid click id does not count as a campaign visit, so it does not replace the last touch.
+
+The same rule applies in the browser, to stored records read back from the browser, to the hidden fields the server receives and to the cookie fallback. On the server the value must also come out of `sanitize_text_field()` unchanged, otherwise it is dropped.
+
+Why these characters: `sanitize_text_field()` leaves such a string unchanged. It removes percent sequences such as `%2B` and changes markup and whitespace, which would silently alter an identifier. ASCII only also means characters and bytes are the same count in JavaScript and PHP. A `+` written as is in a URL decodes to a space and is dropped. An encoded `%2B` decodes to `+` and is kept.
+
+### Storage limits
+
+The cookie holds at most 3,800 encoded bytes. `localStorage` gets the full record.
+
+- If the record is larger, the cookie gets a reduced copy. The copy drops these keys in this order, from the first touch and then from the last touch, until it fits: `utm_term`, `utm_content`, `referrer`, `landing_page`, `utm_campaign`. Click ids, `utm_source`, `utm_medium` and `ts` are never dropped. No value is cut.
+- If even that copy does not fit, or the browser rejects the cookie, the cookie is deleted. An older cookie is not left behind.
+- When both copies exist, the script uses the one with the newer last touch. On a tie it uses `localStorage`, the fuller copy.
+- When `localStorage` is blocked, the cookie is the only copy, so it can lack the dropped keys. A record that fits in neither is only kept for the current page.
+- The server reads the cookie only when a form sent no attribution fields. It then gets the same fresh or reduced copy, or nothing.
 
 ## Install
 
@@ -63,7 +90,7 @@ The `vendor`, `node_modules` and `tests` folders are only needed for development
 
 The plugin asks for the `marketing` category.
 
-- **With the [WP Consent API](https://wordpress.org/plugins/wp-consent-api/) active:** the server calls `wp_has_consent( 'marketing' )` and the script calls the JavaScript function with the same name. The script also listens to the `wp_listen_for_consent_change` event, so consent given or withdrawn on the current page takes effect at once. Withdrawing consent deletes the cookie, the `localStorage` entry and the values in the hidden fields.
+- **With the [WP Consent API](https://wordpress.org/plugins/wp-consent-api/) active:** the server calls `wp_has_consent( 'marketing' )` and the script calls the JavaScript function with the same name. The script also listens to the `wp_listen_for_consent_change` event, so consent given or withdrawn on the current page takes effect at once. Withdrawing consent deletes the cookie, the `localStorage` entry and the values in the hidden fields. That is browser cleanup only: see [Privacy](#privacy) for what it does not undo.
 - **Without it:** the answer is "no consent" unless you turn on "Assume consent" or connect your consent tool:
 
 ```php
@@ -130,6 +157,17 @@ If the form submits with AJAX, also tell the script:
 ```js
 window.LCT.instance.trackLead( formElement, { formId: '12', formType: 'my_forms' } );
 ```
+
+### ChatGPT Ads click reference (`oppref`)
+
+ChatGPT Ads adds a click reference named `oppref` to the landing page URL, for example `https://example.com/book?oppref=example-ref`. OpenAI asks advertisers to keep it through redirects and landing-page navigation, and to include it in server-side Conversions API events when they have it ([OpenAI help article](https://help.openai.com/en/articles/20001409-measuring-conversions-for-chatgpt-ads)).
+
+- The plugin handles `oppref` like `gclid` and the other click ids. It is read from the landing page URL, stored in the first touch and the last touch, written to the hidden fields `lct_first_oppref` and `lct_last_oppref`, and included in the dataLayer event and in the `attribution` object of the server payload.
+- A URL with only `oppref` counts as a campaign visit, so it becomes the new last touch.
+- The same consent rules apply. Without marketing consent it is not stored, filled, pushed, logged or forwarded. Withdrawing consent removes it from the browser storage and the hidden fields. It does not recall a dataLayer event that was already pushed, and it does not delete what the server already logged, passed to `lct_lead_captured` or forwarded.
+- OpenAI publishes no maximum length for `oppref`. This plugin accepts up to 500 characters (`Attribution::KEY_MAX_LENGTH` in PHP, `KEY_MAX_LENGTH` in `lct.js`). A longer or malformed value is dropped whole, never cut. See [Click ids](#click-ids).
+- The plugin does not call the OpenAI Conversions API. The server payload is one generic JSON body for your own endpoint, with no fields for any one ad platform. Your endpoint reads `attribution.last.oppref` or `attribution.first.oppref` and passes it to OpenAI. It should not copy it into fields meant for Google Ads, Meta or other platforms.
+- The script reads `oppref` from the URL of the page it runs on. If a redirect drops the query string before that page loads, the value is lost. Check that your redirects keep it.
 
 ### Hooks
 
@@ -220,11 +258,13 @@ Body:
 
 - Nothing is stored in the browser, written to forms, pushed to the dataLayer, logged or forwarded without marketing consent.
 - The dataLayer event has no names, email addresses, phone numbers or form values. The script does not read form inputs.
-- Click ids such as `gclid` are identifiers. Depending on your jurisdiction they can count as personal data. That is why they sit behind consent.
+- Click ids such as `gclid` and `oppref` are identifiers. Depending on your jurisdiction they can count as personal data. That is why they sit behind consent.
 - The landing page is stored as a path. The referrer is stored without its query string.
 - The plain email address is never stored or sent by this plugin. The hash is only sent when the site owner turns it on. A SHA-256 hash of an email address is still personal data. It is pseudonymous, not anonymous.
 - The server-side forward is off by default and only accepts an `https://` endpoint.
+- The lead record holds no form values or email address, but its click ids and attribution can be personal data. That applies to the lead log, the `lct_lead_captured` action and the forwarded payload.
 - The lead log holds no form content. It can be turned off and cleared on the settings page.
+- Withdrawing consent cleans the browser: the cookie, the `localStorage` entry and the hidden fields. It is not deletion of data already recorded. A `generate_lead` event already pushed to the dataLayer cannot be recalled, and lead records already logged, passed to `lct_lead_captured` or forwarded stay where they are.
 - Uninstalling the plugin deletes its two options (`lct_settings`, `lct_lead_log`).
 
 I am not a lawyer and this is not legal advice. Check your own consent setup.
@@ -242,7 +282,9 @@ npm install
 npm test                # JavaScript unit tests (node:test + jsdom), Node 22+
 ```
 
-The PHP tests cover settings sanitisation, event id validation, attribution sanitisation, payload building, email hashing, consent gating, the forward request, the lead log and the two adapters. The JavaScript tests cover URL parsing, first-touch and last-touch logic, consent gating, storage, hidden-field filling and the conversion event.
+The PHP tests cover settings sanitisation, event id validation, attribution sanitisation, click id validation, payload building, email hashing, consent gating, the forward request, the lead log and the two adapters. The JavaScript tests cover URL parsing, click id validation, first-touch and last-touch logic, consent gating, storage and its size limit, hidden-field filling and the conversion event.
+
+Both suites read the click id cases from one file, `tests/fixtures/click-ids.json`. The PHP stub for `sanitize_text_field()` follows the steps of WordPress's own function, including the removal of percent sequences.
 
 GitHub Actions runs both suites on every push and pull request (PHP 8.1 and 8.3, Node 22).
 
@@ -256,6 +298,7 @@ src/                           PHP classes (namespace LCT)
 src/Integrations/              Contact Form 7 and WPForms adapters
 tests/php/                     PHPUnit tests
 tests/js/                      node:test tests
+tests/fixtures/                Click id cases shared by both suites
 ```
 
 ## Limits
@@ -263,6 +306,8 @@ tests/js/                      node:test tests
 What is missing or not proven yet:
 
 - **Tested once on a local WordPress, not on a hosted site.** The automated tests replace WordPress functions with stubs. By hand I ran the plugin on a local WordPress 7.1 (WordPress Playground) with Contact Form 7 6.2. I opened the site with campaign parameters and a click id, then submitted the form on another page. The stored attribution was written into the hidden fields, the browser pushed one `generate_lead` event, and the lead log on the settings page showed the same event id and source. Consent was set with the "Assume consent" setting, and mail sending was stubbed to succeed because the test site has no mail server. I have not run it on a hosted site, behind a page cache, or with a consent plugin.
+- **`oppref` is tested with synthetic values only.** I have not run the plugin with a real ChatGPT Ads click. OpenAI does not publish a maximum length or a character set for `oppref`. The 500-character limit and the allowed characters are this plugin's choice. A real value outside them would be dropped.
+- **Dropped click ids are not counted.** Nothing records how often a value was rejected.
 - **WPForms is untested on a live install.** That adapter follows the documented hooks and events, and the tests simulate them. The server-side forward has also only run in the automated tests. Hook behaviour can differ between versions. The tips about CF7 mail tags and WPForms hidden-field classes are untested.
 - **No GTM container.** You have to create the `generate_lead` trigger, the dataLayer variables and the tags yourself.
 - **No receiving endpoint.** The server-side forward posts JSON to a URL you provide. Nothing in this repository receives, verifies or de-duplicates it.
