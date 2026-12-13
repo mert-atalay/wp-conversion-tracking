@@ -61,6 +61,84 @@ final class LeadHandlerTest extends TestCase {
 		$this->assertSame( array(), $this->cookies );
 	}
 
+	public function test_without_consent_oppref_is_not_logged_sent_announced_or_put_in_a_cookie(): void {
+		$this->enable_forwarding();
+		$token = AttributionTest::oppref_token();
+
+		Functions\expect( 'wp_remote_post' )->never();
+		Actions\expectDone( 'lct_lead_captured' )->never();
+
+		$lead = $this->handler( false )->process(
+			'42',
+			'cf7',
+			'',
+			array(
+				'lct_event_id'     => 'browser-id-12345',
+				'lct_first_oppref' => $token,
+				'lct_last_oppref'  => $token,
+			),
+			(string) json_encode( array( 'last' => array( 'oppref' => $token ) ) )
+		);
+
+		$this->assertNull( $lead );
+		$this->assertSame( array(), ( new LeadLog() )->all() );
+		$this->assertSame( array(), $this->cookies );
+		$this->assertStringNotContainsString( $token, json_encode( $this->options ) );
+	}
+
+	public function test_when_the_consent_filter_withdraws_consent_oppref_is_not_sent(): void {
+		$this->enable_forwarding();
+
+		Filters\expectApplied( 'lct_has_consent' )->once()->with( true, 'marketing' )->andReturn( false );
+		Functions\expect( 'wp_remote_post' )->never();
+		Actions\expectDone( 'lct_lead_captured' )->never();
+
+		$lead = $this->handler( true )->process( '42', 'cf7', '', array( 'lct_last_oppref' => AttributionTest::oppref_token() ) );
+
+		$this->assertNull( $lead );
+		$this->assertSame( array(), ( new LeadLog() )->all() );
+	}
+
+	public function test_with_consent_oppref_is_logged_and_forwarded_in_the_attribution_only(): void {
+		$this->enable_forwarding();
+		$token = AttributionTest::oppref_token();
+		$body  = null;
+
+		Functions\expect( 'wp_remote_post' )
+			->once()
+			->andReturnUsing(
+				static function ( $url, $args ) use ( &$body ) {
+					$body = $args['body'];
+					return array();
+				}
+			);
+
+		$lead = $this->handler( true )->process(
+			'42',
+			'cf7',
+			'',
+			array(
+				'lct_event_id'        => 'browser-id-12345',
+				'lct_first_gclid'     => 'abc123',
+				'lct_last_utm_source' => 'chatgpt',
+				'lct_last_oppref'     => $token,
+			)
+		);
+
+		$this->assertSame( $token, $lead['attribution']['last']['oppref'] );
+		$this->assertSame( $token, ( new LeadLog() )->all()[0]['attribution']['last']['oppref'] );
+
+		$payload = json_decode( $body, true );
+
+		$this->assertSame(
+			array( 'event_name', 'event_id', 'timestamp', 'form_id', 'form_type', 'site_url', 'attribution' ),
+			array_keys( $payload )
+		);
+		$this->assertSame( array( 'gclid' => 'abc123' ), $payload['attribution']['first'] );
+		$this->assertSame( array( 'utm_source' => 'chatgpt', 'oppref' => $token ), $payload['attribution']['last'] );
+		$this->assertSame( 1, substr_count( $body, $token ) );
+	}
+
 	public function test_the_browser_event_id_is_kept_and_stored_with_the_lead(): void {
 		Functions\expect( 'wp_remote_post' )->never();
 		Actions\expectDone( 'lct_lead_captured' )->once();

@@ -116,7 +116,8 @@ final class LeadHandler {
 		 * Fires when a lead has been recorded. Use it to store the event id
 		 * next to the submission in a CRM or entries table.
 		 *
-		 * @param array<string, mixed> $lead Lead record. Contains no personal data.
+		 * @param array<string, mixed> $lead Lead record. It holds no form values or email address,
+		 *                                  but its click ids and attribution can be personal data.
 		 */
 		do_action( 'lct_lead_captured', $lead );
 

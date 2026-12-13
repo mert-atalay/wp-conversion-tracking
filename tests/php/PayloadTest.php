@@ -44,6 +44,22 @@ final class PayloadTest extends TestCase {
 		$this->assertStringContainsString( '"last":{}', $json );
 	}
 
+	public function test_oppref_stays_inside_the_touch_it_came_with(): void {
+		$lead = $this->lead();
+
+		$lead['attribution']['last'] = array( 'utm_source' => 'chatgpt', 'oppref' => 'test-ref_1==' );
+
+		$payload = Payload::build( $lead, '', false, 'https://example.com' );
+		$json    = json_encode( $payload );
+
+		$this->assertSame(
+			array( 'event_name', 'event_id', 'timestamp', 'form_id', 'form_type', 'site_url', 'attribution' ),
+			array_keys( $payload )
+		);
+		$this->assertStringContainsString( '"last":{"utm_source":"chatgpt","oppref":"test-ref_1=="}', $json );
+		$this->assertStringContainsString( '"first":{"utm_source":"google","gclid":"abc123"}', $json );
+	}
+
 	public function test_email_is_left_out_unless_hashing_is_enabled(): void {
 		$payload = Payload::build( $this->lead(), 'person@example.com', false, 'https://example.com' );
 

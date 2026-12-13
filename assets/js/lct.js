@@ -32,11 +32,26 @@
 		'wbraid',
 		'fbclid',
 		'msclkid',
+		'oppref',
 	];
 	var TOUCH_KEYS = PARAMS.concat( [ 'landing_page', 'referrer', 'ts' ] );
 	var TOUCHES = [ 'first', 'last' ];
+	// Click ids are opaque identifiers. They are kept exactly as received or not at all.
+	var CLICK_IDS = [ 'gclid', 'gbraid', 'wbraid', 'fbclid', 'msclkid', 'oppref' ];
+	// Free text is cut at this length. A click id longer than its limit is dropped.
 	var MAX_LENGTH = 200;
+	// OpenAI publishes no maximum length for oppref. 500 is this plugin's limit.
+	// Keep in sync with Attribution::KEY_MAX_LENGTH in src/Attribution.php.
+	var KEY_MAX_LENGTH = { oppref: 500 };
+	// Printable ASCII (0x21 to 0x7E) without % < > \ " '. WordPress's
+	// sanitize_text_field() leaves such a string unchanged.
+	var CLICK_ID_CHARS = /^[\x21-\x7e]+$/;
+	var CLICK_ID_FORBIDDEN = /[%<>\\"']/;
 	var MAX_COOKIE_BYTES = 3800;
+	// When the record is too large for the cookie, the cookie copy drops these
+	// keys in this order, from the first touch and then from the last touch,
+	// until it fits. Click ids, utm_source, utm_medium and ts are never dropped.
+	var COOKIE_DROP_ORDER = [ 'utm_term', 'utm_content', 'referrer', 'landing_page', 'utm_campaign' ];
 	var EVENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 	var DEFAULTS = {
@@ -52,11 +67,47 @@
 
 	/* ---------- Pure helpers ---------- */
 
+	function maxLength( key ) {
+		return Object.prototype.hasOwnProperty.call( KEY_MAX_LENGTH, key ) ? KEY_MAX_LENGTH[ key ] : MAX_LENGTH;
+	}
+
+	/** Free text: control characters removed, trimmed and cut at MAX_LENGTH. */
 	function clean( value ) {
 		return String( value )
 			.replace( /[\u0000-\u001f\u007f]/g, '' )
 			.trim()
 			.slice( 0, MAX_LENGTH );
+	}
+
+	function isClickId( key ) {
+		return CLICK_IDS.indexOf( key ) !== -1;
+	}
+
+	/**
+	 * Whether a value can be kept as a click id: a string of 1 to maxLength( key )
+	 * characters, printable ASCII only, without % < > \ " '. ASCII only means
+	 * characters and bytes are the same count here and in PHP.
+	 */
+	function isValidClickId( key, value ) {
+		return (
+			typeof value === 'string' &&
+			value.length >= 1 &&
+			value.length <= maxLength( key ) &&
+			CLICK_ID_CHARS.test( value ) &&
+			! CLICK_ID_FORBIDDEN.test( value )
+		);
+	}
+
+	/**
+	 * Returns the value to keep for a touch key, or '' to leave it out.
+	 * A click id is kept unchanged or dropped whole, never trimmed or cut.
+	 */
+	function cleanValue( key, value ) {
+		if ( isClickId( key ) ) {
+			return isValidClickId( key, value ) ? value : '';
+		}
+
+		return clean( value );
 	}
 
 	/**
@@ -76,7 +127,7 @@
 		}
 
 		PARAMS.forEach( function ( key ) {
-			var value = clean( url.searchParams.get( key ) || '' );
+			var value = cleanValue( key, url.searchParams.get( key ) || '' );
 			if ( value ) {
 				touch[ key ] = value;
 			}
@@ -100,7 +151,11 @@
 
 	function hasCampaignData( touch ) {
 		return PARAMS.some( function ( key ) {
-			return Boolean( touch && touch[ key ] );
+			if ( ! touch || ! touch[ key ] ) {
+				return false;
+			}
+
+			return isClickId( key ) ? isValidClickId( key, touch[ key ] ) : true;
 		} );
 	}
 
@@ -136,16 +191,74 @@
 		return { first: first, last: last };
 	}
 
+	/** Copies the known keys of a touch. Invalid values, e.g. from an old stored record, are left out. */
 	function copyTouch( touch ) {
 		var out = {};
 
 		TOUCH_KEYS.forEach( function ( key ) {
+			var value;
+
 			if ( touch && touch[ key ] !== undefined && touch[ key ] !== '' && touch[ key ] !== null ) {
-				out[ key ] = key === 'ts' ? Number( touch[ key ] ) || 0 : clean( touch[ key ] );
+				value = key === 'ts' ? Number( touch[ key ] ) || 0 : cleanValue( key, touch[ key ] );
+
+				if ( value !== '' ) {
+					out[ key ] = value;
+				}
 			}
 		} );
 
 		return out;
+	}
+
+	function lastTs( record ) {
+		return ( record && record.last && Number( record.last.ts ) ) || 0;
+	}
+
+	/**
+	 * Returns the record whose last touch is the newest. On a tie the earlier
+	 * record in the list wins, so list the fullest copy first.
+	 */
+	function newestRecord( records ) {
+		var best = null;
+
+		records.forEach( function ( record ) {
+			if ( record && ( ! best || lastTs( record ) > lastTs( best ) ) ) {
+				best = record;
+			}
+		} );
+
+		return best;
+	}
+
+	function cookieBytes( record ) {
+		return encodeURIComponent( JSON.stringify( record ) ).length;
+	}
+
+	/**
+	 * Returns the copy of a record that goes into the cookie, or null when it
+	 * cannot fit. Keys in COOKIE_DROP_ORDER are removed whole until the encoded
+	 * JSON fits in maxBytes. No value is ever cut to make it fit.
+	 */
+	function reduceForCookie( record, maxBytes ) {
+		var out = { first: copyTouch( record.first ), last: copyTouch( record.last ), exp: record.exp };
+		var i;
+		var t;
+
+		if ( cookieBytes( out ) <= maxBytes ) {
+			return out;
+		}
+
+		for ( i = 0; i < COOKIE_DROP_ORDER.length; i++ ) {
+			for ( t = 0; t < TOUCHES.length; t++ ) {
+				delete out[ TOUCHES[ t ] ][ COOKIE_DROP_ORDER[ i ] ];
+
+				if ( cookieBytes( out ) <= maxBytes ) {
+					return out;
+				}
+			}
+		}
+
+		return null;
 	}
 
 	/** Returns { first_utm_source: '...', last_gclid: '...', ... } for form fields. */
@@ -221,6 +334,9 @@
 		var cfg = {};
 		var consentOverride = null;
 		var currentTouch = null;
+		// The record written on this page. It outranks an older copy in storage
+		// when a storage write was rejected or blocked.
+		var pageRecord = null;
 		var pushed = {};
 		var started = false;
 
@@ -305,26 +421,50 @@
 			return { first: copyTouch( record.first ), last: copyTouch( record.last || record.first ), exp: Number( record.exp ) };
 		}
 
+		/**
+		 * Reads the newest copy. The cookie can hold a reduced copy, and either
+		 * store can hold an older record when a write failed, so the copy with
+		 * the newest last touch wins. On a tie the fuller copy wins: this page's
+		 * record, then localStorage, then the cookie.
+		 */
 		function readStore() {
-			return parseRecord( readCookie( cfg.cookieName ) ) || parseRecord( readLocal() );
+			var page = pageRecord && pageRecord.exp > Date.now() ? pageRecord : null;
+
+			return newestRecord( [ page, parseRecord( readLocal() ), parseRecord( readCookie( cfg.cookieName ) ) ] );
 		}
 
 		function writeStore( record ) {
 			var json = JSON.stringify( record );
 			var maxAge = ( record.exp - Date.now() ) / 1000;
+			var cookieRecord = reduceForCookie( record, MAX_COOKIE_BYTES );
+			var cookieJson = cookieRecord ? JSON.stringify( cookieRecord ) : '';
 
-			if ( encodeURIComponent( json ).length <= MAX_COOKIE_BYTES ) {
-				writeCookie( cfg.cookieName, json, maxAge );
+			pageRecord = record;
+
+			if ( cookieJson ) {
+				writeCookie( cfg.cookieName, cookieJson, maxAge );
+			}
+
+			if ( ! cookieJson || readCookie( cfg.cookieName ) !== cookieJson ) {
+				// Too large even when reduced, or rejected by the browser. Expire the
+				// cookie so an older copy cannot be read later, here or on the server.
+				writeCookie( cfg.cookieName, '', 0 );
 			}
 
 			try {
 				win.localStorage.setItem( cfg.cookieName, json );
 			} catch ( e ) {
-				// Storage can be blocked. The cookie is enough.
+				// Storage can be blocked or full. Do not leave an older copy behind.
+				try {
+					win.localStorage.removeItem( cfg.cookieName );
+				} catch ( e2 ) {
+					// Storage is not available at all.
+				}
 			}
 		}
 
 		function clearStore() {
+			pageRecord = null;
 			writeCookie( cfg.cookieName, '', 0 );
 			writeCookie( cfg.pendingCookie, '', 0 );
 
@@ -692,10 +832,15 @@
 	return {
 		PARAMS: PARAMS,
 		TOUCH_KEYS: TOUCH_KEYS,
+		CLICK_IDS: CLICK_IDS,
+		COOKIE_DROP_ORDER: COOKIE_DROP_ORDER,
+		MAX_COOKIE_BYTES: MAX_COOKIE_BYTES,
 		parseTouch: parseTouch,
 		hasCampaignData: hasCampaignData,
 		isExternalReferrer: isExternalReferrer,
+		isValidClickId: isValidClickId,
 		mergeTouches: mergeTouches,
+		reduceForCookie: reduceForCookie,
 		flattenAttribution: flattenAttribution,
 		generateEventId: generateEventId,
 		isValidEventId: isValidEventId,
